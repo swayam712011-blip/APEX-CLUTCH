@@ -1,4 +1,4 @@
-export type Gear = 'R' | 'N' | '1' | '2' | '3' | '4' | '5' | '6';
+export type Gear = 'R' | 'N' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10';
 
 export type TrackTheme = 'gp-asphalt' | 'alpine-dusk' | 'desert-canyon';
 
@@ -49,6 +49,32 @@ export interface EnvironmentConfig {
   dynamicCycle: boolean;
 }
 
+export type TireCompoundId = 'soft' | 'medium' | 'hard' | 'wet';
+
+export type WheelRimStyle = 'twin-spoke' | 'mesh-forged' | 'aero-fan' | 'deep-dish';
+
+export type WheelRimFinish = 'silver' | 'bronze' | 'gunmetal' | 'gold';
+
+export interface WheelConfig {
+  autoEnabled: boolean;
+  autoWeatherCompound: boolean;
+  autoWearReplace: boolean;
+  autoPressureTrim: boolean;
+  wearReplaceThreshold: number; // 0.5..0.9
+  compound: TireCompoundId;
+  rimStyle: WheelRimStyle;
+  rimFinish: WheelRimFinish;
+  targetPsiFront: number;
+  targetPsiRear: number;
+}
+
+export interface WheelTelemetry {
+  wear: number; // 0..1
+  tempC: number;
+  psi: number;
+  gripIndex: number;
+}
+
 export interface DamageState {
   body: number; // 0..1
   engine: number; // 0..1
@@ -61,6 +87,19 @@ export interface DamageState {
     left: number;
     right: number;
   };
+}
+
+export interface SectorSplitSnapshot {
+  sector: 1 | 2 | 3;
+  lastTimeMs: number | null;
+  bestTimeMs: number | null;
+  deltaMs: number | null;
+}
+
+export interface RecentSectorAlert {
+  sector: 1 | 2 | 3;
+  timeMs: number;
+  deltaMs: number | null;
 }
 
 export interface TelemetrySnapshot {
@@ -77,6 +116,13 @@ export interface TelemetrySnapshot {
   wheelSpinSlip: number;
   surface: 'asphalt' | 'curb' | 'offtrack';
   gripPercent: number;
+  trackRubber: number; // 0..1 rubber buildup under tires
+  avgLineRubber: number; // 0..1 average racing line buildup across circuit
+  lineStatus: 'rubbered' | 'green' | 'offline' | 'curb' | 'offtrack';
+  tireCompound: TireCompoundId;
+  autoWheelStatus: string | null;
+  wheels: [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry];
+  autoSteer: boolean;
   headlightsOn: boolean;
   damage: DamageState;
   lap: number;
@@ -84,6 +130,9 @@ export interface TelemetrySnapshot {
   currentLapMs: number;
   bestLapMs: number | null;
   lastLapMs: number | null;
+  sectors: [SectorSplitSnapshot, SectorSplitSnapshot, SectorSplitSnapshot];
+  currentSector: 1 | 2 | 3;
+  recentSector: RecentSectorAlert | null;
   grindMessage: string | null;
   progress: number;
   x: number;
@@ -174,6 +223,7 @@ export type ClientWsMessage =
     }
   | { type: 'room:startRace' }
   | { type: 'room:resetLobby' }
+  | { type: 'room:resetRubber' }
   | {
       type: 'player:telemetry';
       telemetry: Omit<RemotePlayerTelemetry, 'id' | 'ts'>;
@@ -188,4 +238,80 @@ export type ServerWsMessage =
   | { type: 'room:left' }
   | { type: 'room:error'; message: string }
   | { type: 'player:telemetry'; telemetry: RemotePlayerTelemetry }
-  | { type: 'player:disconnected'; playerId: string };
+  | { type: 'player:disconnected'; playerId: string }
+  | { type: 'track:rubberFull'; segments: number; lanes: number; data: number[] }
+  | {
+      type: 'track:rubberDelta';
+      segments: number;
+      lanes: number;
+      updates: Array<[number, number]>;
+    }
+  | { type: 'track:rubberReset' };
+
+export interface ReplayFrame {
+  tMs: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  roadPitch: number;
+  bankRoll: number;
+  steerAngle: number;
+  wheelSpinAngle: number;
+  speedKmh: number;
+  rpm: number;
+  gear: Gear;
+  clutch: number;
+  throttle: number;
+  brake: number;
+  ignitionOn: boolean;
+  stalled: boolean;
+  headlightsOn: boolean;
+  wheelSpinSlip: number;
+  surface: 'asphalt' | 'curb' | 'offtrack';
+  gripPercent: number;
+  trackRubber?: number;
+  damage: DamageState;
+  lap: number;
+  progress: number;
+}
+
+export interface SavedReplay {
+  id: string;
+  name: string;
+  createdAt: number;
+  durationMs: number;
+  lapTimeMs: number | null;
+  track: TrackDefinition;
+  environment: EnvironmentConfig;
+  carSpec: CarSpecId;
+  carColor: string;
+  frames: ReplayFrame[];
+}
+
+export interface GhostFrame {
+  tMs: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  roadPitch: number;
+  bankRoll: number;
+  steerAngle: number;
+  wheelSpinAngle: number;
+  brake: number;
+  progress: number;
+}
+
+export interface GhostLapRecord {
+  trackId: string;
+  carSpec: CarSpecId;
+  lapTimeMs: number;
+  recordedAt: number;
+  frames: GhostFrame[];
+}
+

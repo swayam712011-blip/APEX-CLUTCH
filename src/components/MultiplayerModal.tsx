@@ -100,36 +100,36 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#07090C]/92 p-4">
-      <div className="w-full max-w-3xl bg-[#11151C] border border-white/15 rounded-xl overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#07090C]/92 p-2 sm:p-4">
+      <div className="w-full max-w-3xl bg-[#11151C] border border-white/15 rounded-xl overflow-hidden flex flex-col max-h-[94dvh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
+        <div className="flex items-center justify-between px-4 py-2.5 sm:px-6 sm:py-4 border-b border-white/10">
           <div className="flex items-center gap-3">
             <Users className="w-5 h-5 text-amber-400" />
             <div>
-              <h2 className="font-display text-xl font-bold text-white">Multiplayer Grid</h2>
-              <p className="text-xs text-zinc-400">
+              <h2 className="font-display text-base sm:text-xl font-bold text-white">Multiplayer Grid</h2>
+              <p className="text-[11px] sm:text-xs text-zinc-400">
                 {wsConnected ? 'WebSocket server connected' : 'Connecting to race server...'}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            className="p-1.5 sm:p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {errorMsg && (
-          <div className="mx-6 mt-4 px-3.5 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300">
+          <div className="mx-4 sm:mx-6 mt-3 px-3.5 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300">
             {errorMsg}
           </div>
         )}
 
-        <div className="p-6 overflow-y-auto space-y-5">
+        <div className="p-3.5 sm:p-6 overflow-y-auto space-y-4 sm:space-y-5">
           {/* Driver & Car Setup */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 bg-[#0B0E14] border border-white/10 rounded-lg">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 p-3 sm:p-4 bg-[#0B0E14] border border-white/10 rounded-lg">
             <div>
               <label className="block text-xs text-zinc-400 mb-1">Driver Name</label>
               <input
@@ -172,7 +172,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
           </div>
 
           {!room ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
               {/* Create or Join by Code */}
               <div className="space-y-4">
                 <div className="p-4 bg-[#0B0E14] border border-white/10 rounded-lg space-y-3">

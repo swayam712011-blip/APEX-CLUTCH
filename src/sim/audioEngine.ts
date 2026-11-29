@@ -1,3 +1,20 @@
+import type { Gear } from '../types/sim';
+
+const GEAR_WHINE_FACTORS: Record<Gear, number> = {
+  N: 0,
+  R: 1.68,
+  '1': 1.42,
+  '2': 1.27,
+  '3': 1.14,
+  '4': 1.03,
+  '5': 0.94,
+  '6': 0.87,
+  '7': 0.81,
+  '8': 0.76,
+  '9': 0.71,
+  '10': 0.67,
+};
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -7,6 +24,18 @@ export class AudioEngine {
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
 
+  // Straight-cut / motorsport transmission whine nodes
+  private transOsc1: OscillatorNode | null = null;
+  private transOsc2: OscillatorNode | null = null;
+  private transFilter: BiquadFilterNode | null = null;
+  private transGain: GainNode | null = null;
+
+  // Final-drive differential ring & pinion gear noise nodes
+  private diffOsc: OscillatorNode | null = null;
+  private diffNoiseGain: GainNode | null = null;
+  private diffFilter: BiquadFilterNode | null = null;
+  private diffGain: GainNode | null = null;
+
   private tireFilter: BiquadFilterNode | null = null;
   private tireGain: GainNode | null = null;
   private rainFilter: BiquadFilterNode | null = null;
@@ -15,6 +44,7 @@ export class AudioEngine {
 
   private muted = false;
   private initialized = false;
+  private mobileListenersBound = false;
 
   public unlock() {
     if (this.initialized) {
@@ -24,11 +54,32 @@ export class AudioEngine {
       return;
     }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx();
     this.ctx = ctx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+
+    if (!this.mobileListenersBound && typeof document !== 'undefined') {
+      this.mobileListenersBound = true;
+      const resumeIfNeeded = () => {
+        if (this.ctx && this.ctx.state === 'suspended') {
+          void this.ctx.resume();
+        }
+      };
+      window.addEventListener('touchstart', resumeIfNeeded, { passive: true });
+      window.addEventListener('pointerdown', resumeIfNeeded, { passive: true });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          resumeIfNeeded();
+        }
+      });
+    }
 
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : 0.48;
@@ -91,6 +142,81 @@ export class AudioEngine {
     this.engineSubOsc = sub;
     this.engineFilter = engFilter;
     this.engineGain = engGain;
+
+    // Transmission Whine (gear-mesh harmonic dual-oscillator through metallic bandpass)
+    const transFilter = ctx.createBiquadFilter();
+    transFilter.type = 'bandpass';
+    transFilter.frequency.value = 520;
+    transFilter.Q.value = 3.0;
+
+    const transGain = ctx.createGain();
+    transGain.gain.value = 0;
+
+    const transOsc1 = ctx.createOscillator();
+    transOsc1.type = 'triangle';
+    transOsc1.frequency.value = 320;
+
+    const transOsc2 = ctx.createOscillator();
+    transOsc2.type = 'sine';
+    transOsc2.frequency.value = 640;
+
+    const transMix1 = ctx.createGain();
+    transMix1.gain.value = 0.7;
+    const transMix2 = ctx.createGain();
+    transMix2.gain.value = 0.36;
+
+    transOsc1.connect(transMix1);
+    transOsc2.connect(transMix2);
+    transMix1.connect(transFilter);
+    transMix2.connect(transFilter);
+    transFilter.connect(transGain);
+    transGain.connect(master);
+
+    transOsc1.start();
+    transOsc2.start();
+
+    this.transOsc1 = transOsc1;
+    this.transOsc2 = transOsc2;
+    this.transFilter = transFilter;
+    this.transGain = transGain;
+
+    // Differential Gear Noise (hypoid bevel gear hum + subtle bearing mesh texture)
+    const diffFilter = ctx.createBiquadFilter();
+    diffFilter.type = 'bandpass';
+    diffFilter.frequency.value = 180;
+    diffFilter.Q.value = 4.0;
+
+    const diffGain = ctx.createGain();
+    diffGain.gain.value = 0;
+
+    const diffOsc = ctx.createOscillator();
+    diffOsc.type = 'sawtooth';
+    diffOsc.frequency.value = 110;
+
+    const diffToneMix = ctx.createGain();
+    diffToneMix.gain.value = 0.68;
+
+    const diffNoiseSrc = ctx.createBufferSource();
+    diffNoiseSrc.buffer = buffer;
+    diffNoiseSrc.loop = true;
+
+    const diffNoiseGain = ctx.createGain();
+    diffNoiseGain.gain.value = 0.42;
+
+    diffOsc.connect(diffToneMix);
+    diffToneMix.connect(diffFilter);
+    diffNoiseSrc.connect(diffNoiseGain);
+    diffNoiseGain.connect(diffFilter);
+    diffFilter.connect(diffGain);
+    diffGain.connect(master);
+
+    diffOsc.start();
+    diffNoiseSrc.start();
+
+    this.diffOsc = diffOsc;
+    this.diffNoiseGain = diffNoiseGain;
+    this.diffFilter = diffFilter;
+    this.diffGain = diffGain;
 
     // Continuous tire screech noise loop
     const tireSrc = ctx.createBufferSource();
@@ -156,9 +282,15 @@ export class AudioEngine {
     wheelSlip: number,
     speedKmh: number,
     rainIntensity = 0,
+    gear: Gear = 'N',
+    clutch = 0,
   ) {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
+    const clampedSpeed = Number.isFinite(speedKmh) ? Math.max(0, speedKmh) : 0;
+    const clampedThrottle = Number.isFinite(throttle) ? Math.max(0, Math.min(1, throttle)) : 0;
+    const clampedClutch = Number.isFinite(clutch) ? Math.max(0, Math.min(1, clutch)) : 0;
+    const clampedRpm = Number.isFinite(rpm) ? Math.max(0, rpm) : 0;
 
     if (this.rainGain && this.rainFilter) {
       const targetRain = rainIntensity > 0 ? 0.06 + rainIntensity * 0.12 : 0;
@@ -173,25 +305,79 @@ export class AudioEngine {
       this.engineFilter &&
       this.engineGain
     ) {
-      if (!ignitionOn || stalled || rpm < 120) {
+      if (!ignitionOn || stalled || clampedRpm < 120) {
         this.engineGain.gain.setTargetAtTime(0, now, 0.05);
       } else {
         // 6-cyl/8-cyl fundamental firing frequency ~ (rpm / 60) * 1.5
-        const baseFreq = Math.max(22, (rpm / 60) * 1.55);
+        const baseFreq = Math.max(22, (clampedRpm / 60) * 1.55);
         this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.025);
         this.engineOsc2.frequency.setTargetAtTime(baseFreq * 2.01, now, 0.025);
         this.engineSubOsc.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.025);
 
-        const cutoff = 180 + (rpm / 8000) * 1850 + throttle * 950;
+        const cutoff = 180 + (clampedRpm / 8000) * 1850 + clampedThrottle * 950;
         this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.03);
 
-        const vol = 0.14 + throttle * 0.15 + (rpm / 8000) * 0.1;
+        const vol = 0.14 + clampedThrottle * 0.15 + (clampedRpm / 8000) * 0.1;
         this.engineGain.gain.setTargetAtTime(vol, now, 0.03);
       }
     }
 
+    // Transmission Whine: scales in pitch and volume with speed, selected gear ratio, and drivetrain load
+    if (this.transOsc1 && this.transOsc2 && this.transFilter && this.transGain) {
+      const gearPitchFactor = GEAR_WHINE_FACTORS[gear] ?? 0;
+      if (gear === 'N' || gearPitchFactor <= 0 || clampedSpeed < 2.5) {
+        this.transGain.gain.setTargetAtTime(0, now, 0.045);
+      } else {
+        const rpmCoupling = Math.min(180, (clampedRpm / 8500) * 145);
+        const whineFreq = 210 + clampedSpeed * (4.55 * gearPitchFactor) + rpmCoupling;
+        this.transOsc1.frequency.setTargetAtTime(whineFreq, now, 0.03);
+        this.transOsc2.frequency.setTargetAtTime(whineFreq * 2.0, now, 0.03);
+        this.transFilter.frequency.setTargetAtTime(
+          Math.min(3400, whineFreq * 1.18),
+          now,
+          0.035,
+        );
+
+        const speedNorm = Math.min(1, clampedSpeed / 240);
+        const clutchLoad = Math.max(0.18, 1 - clampedClutch * 0.72);
+        const driveLoad = 0.44 + clampedThrottle * 0.56;
+        const reversePresence = gear === 'R' ? 1.24 : 1.0;
+        const targetTransVol = Math.min(
+          0.088,
+          (0.011 + speedNorm * 0.062) * clutchLoad * driveLoad * reversePresence,
+        );
+        this.transGain.gain.setTargetAtTime(targetTransVol, now, 0.04);
+      }
+    }
+
+    // Differential Gear Noise: final-drive hypoid gear hum scaling continuously with axle speed & gear load
+    if (this.diffOsc && this.diffNoiseGain && this.diffFilter && this.diffGain) {
+      if (clampedSpeed < 3) {
+        this.diffGain.gain.setTargetAtTime(0, now, 0.05);
+      } else {
+        const gearIdxBoost =
+          gear === 'R' ? 28 : gear === 'N' ? 0 : Math.max(0, 10 - Number(gear)) * 1.4;
+        const diffFreq = 74 + clampedSpeed * 1.42 + gearIdxBoost;
+        this.diffOsc.frequency.setTargetAtTime(diffFreq, now, 0.035);
+        this.diffFilter.frequency.setTargetAtTime(
+          Math.min(1400, diffFreq * 1.35),
+          now,
+          0.04,
+        );
+
+        const speedNorm = Math.min(1, clampedSpeed / 220);
+        const loadFactor =
+          gear === 'N'
+            ? 0.42
+            : (0.7 + clampedThrottle * 0.3) * Math.max(0.45, 1 - clampedClutch * 0.42);
+        const targetDiffVol = Math.min(0.068, (0.008 + speedNorm * 0.054) * loadFactor);
+        this.diffGain.gain.setTargetAtTime(targetDiffVol, now, 0.05);
+        this.diffNoiseGain.gain.setTargetAtTime(0.32 + speedNorm * 0.28, now, 0.06);
+      }
+    }
+
     if (this.tireGain && this.tireFilter) {
-      const slipLevel = speedKmh > 6 ? Math.max(0, wheelSlip - 0.14) : 0;
+      const slipLevel = clampedSpeed > 6 ? Math.max(0, wheelSlip - 0.14) : 0;
       const targetVol = Math.min(0.24, slipLevel * 0.34);
       this.tireGain.gain.setTargetAtTime(targetVol, now, 0.04);
       this.tireFilter.frequency.setTargetAtTime(980 + slipLevel * 650, now, 0.05);

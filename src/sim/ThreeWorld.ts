@@ -3,25 +3,37 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
   DamageState,
   EnvironmentConfig,
+  GhostFrame,
   RemotePlayerTelemetry,
   TimeOfDay,
+  TireCompoundId,
   TrackTheme,
   WeatherCondition,
+  WheelRimFinish,
+  WheelRimStyle,
 } from '../types/sim';
 import type { SampledTrack } from './trackSystem';
+import type { TrackRubberField } from './trackRubber';
+import { RIM_FINISHES, TIRE_COMPOUNDS } from './wheelManager';
 
-export type CameraMode = 'chase' | 'hood' | 'bumper' | 'orbit';
+export type CameraMode = 'chase' | 'hood' | 'bumper' | 'orbit' | 'trackside' | 'drone' | 'fender';
 
 interface WheelRig {
   steerPivot: THREE.Group;
   spinGroup: THREE.Group;
   isFront: boolean;
+  twinSpokeGroup: THREE.Group;
+  meshGroup: THREE.Group;
+  aeroFanGroup: THREE.Group;
+  deepDishGroup: THREE.Group;
 }
 
 interface CarMeshRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
   paintMaterial: THREE.MeshPhysicalMaterial;
+  wheelRimMaterial: THREE.MeshStandardMaterial;
+  sidewallStripeMaterial: THREE.MeshStandardMaterial;
   tailLightMat: THREE.MeshStandardMaterial;
   headlightMat: THREE.MeshStandardMaterial;
   splitter: THREE.Mesh;
@@ -329,14 +341,20 @@ export class ThreeWorld {
   private trackGroup = new THREE.Group();
   private roadMaterial: THREE.MeshStandardMaterial | null = null;
   private gantryLights: THREE.Mesh[] = [];
+  private tracksideStations: THREE.Vector3[] = [];
   private disposableTrackItems: { dispose: () => void }[] = [];
 
   private playerRig: CarMeshRig;
+  private ghostRig: CarMeshRig;
+  private ghostMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = [];
+  private ghostGeometries: THREE.BufferGeometry[] = [];
   private remoteCars = new Map<string, RemoteCarEntry>();
   private contactShadowTex: THREE.CanvasTexture;
   private asphaltTex: THREE.CanvasTexture;
   private curbTex: THREE.CanvasTexture;
   private checkerTex: THREE.CanvasTexture;
+  private rubberRgba = new Uint8Array(340 * 32 * 4);
+  private rubberTex: THREE.DataTexture;
 
   // Pooled smoke / spray particles
   private smokeMesh: THREE.InstancedMesh;
@@ -443,11 +461,36 @@ export class ThreeWorld {
     this.checkerTex = createCheckerTexture(maxAniso);
     this.contactShadowTex = createContactShadowTexture();
 
+    for (let i = 0; i < this.rubberRgba.length; i += 4) {
+      this.rubberRgba[i] = 0;
+      this.rubberRgba[i + 1] = 0;
+      this.rubberRgba[i + 2] = 0;
+      this.rubberRgba[i + 3] = 255;
+    }
+    this.rubberTex = new THREE.DataTexture(
+      this.rubberRgba,
+      32,
+      340,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType,
+    );
+    this.rubberTex.magFilter = THREE.LinearFilter;
+    this.rubberTex.minFilter = THREE.LinearFilter;
+    this.rubberTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.rubberTex.wrapT = THREE.RepeatWrapping;
+    this.rubberTex.generateMipmaps = false;
+    this.rubberTex.needsUpdate = true;
+
     this.scene.add(this.trackGroup);
 
     // Player composite car rig with real SpotLight headlights
     this.playerRig = this.createCarRig(carColor, true);
     this.scene.add(this.playerRig.root);
+
+    // Semi-transparent Ghost Car overlay rig for single-player best lap lines
+    this.ghostRig = this.createGhostCarRig();
+    this.ghostRig.root.visible = false;
+    this.scene.add(this.ghostRig.root);
 
     // Pooled smoke / spray / dust particles
     const smokeCount = 110;
@@ -509,6 +552,7 @@ export class ThreeWorld {
     this.scene.add(this.rainLines);
 
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleOrientationResize);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
   }
 
@@ -563,6 +607,11 @@ export class ThreeWorld {
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
     );
+  };
+
+  private handleOrientationResize = () => {
+    this.handleResize();
+    window.setTimeout(() => this.handleResize(), 120);
   };
 
   private handleContextLost = (e: Event) => {
@@ -727,6 +776,34 @@ export class ThreeWorld {
     this.playerRig.paintMaterial.color.set(hex);
   }
 
+  public setWheelAppearance(
+    rimStyle: WheelRimStyle,
+    rimFinish: WheelRimFinish,
+    compound: TireCompoundId,
+  ) {
+    const finish = RIM_FINISHES[rimFinish];
+    this.playerRig.wheelRimMaterial.color.set(finish.hex);
+    this.playerRig.wheelRimMaterial.metalness = finish.metalness;
+    this.playerRig.wheelRimMaterial.roughness = finish.roughness;
+
+    const comp = TIRE_COMPOUNDS[compound];
+    this.playerRig.sidewallStripeMaterial.color.set(comp.stripeHex);
+    this.playerRig.sidewallStripeMaterial.emissive.set(comp.stripeHex);
+
+    for (const w of this.playerRig.wheels) {
+      w.twinSpokeGroup.visible = rimStyle === 'twin-spoke';
+      w.meshGroup.visible = rimStyle === 'mesh-forged';
+      w.aeroFanGroup.visible = rimStyle === 'aero-fan';
+      w.deepDishGroup.visible = rimStyle === 'deep-dish';
+    }
+  }
+
+  public syncTrackRubber(field: TrackRubberField) {
+    if (!field.dirtyForTexture) return;
+    field.writeToTextureBuffer(this.rubberRgba);
+    this.rubberTex.needsUpdate = true;
+  }
+
   public triggerShake(intensity: number) {
     this.shakeIntensity = Math.min(0.65, Math.max(this.shakeIntensity, intensity * 0.45));
   }
@@ -786,6 +863,18 @@ export class ThreeWorld {
       color: 0xe2e8f0,
       metalness: 0.94,
       roughness: 0.16,
+    });
+    const wheelRimMat = new THREE.MeshStandardMaterial({
+      color: 0xd1d5db,
+      metalness: 0.88,
+      roughness: 0.22,
+    });
+    const sidewallStripeMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.35,
+      roughness: 0.48,
+      metalness: 0.1,
     });
     const headlightMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -974,9 +1063,17 @@ export class ThreeWorld {
       metalness: 0.85,
       roughness: 0.35,
     });
-    const spokeGeo = new THREE.BoxGeometry(0.28, 0.38, 0.045);
+    const spokeGeo = new THREE.BoxGeometry(0.28, 0.38, 0.042);
+    const thinSpokeGeo = new THREE.BoxGeometry(0.275, 0.39, 0.024);
+    const aeroDiscGeo = new THREE.CylinderGeometry(0.225, 0.225, 0.275, 20);
+    aeroDiscGeo.rotateZ(Math.PI / 2);
+    const deepLipGeo = new THREE.TorusGeometry(0.215, 0.022, 8, 20);
+    deepLipGeo.rotateY(Math.PI / 2);
+    const stripeGeo = new THREE.TorusGeometry(0.262, 0.011, 8, 24);
+    stripeGeo.rotateY(Math.PI / 2);
 
     const wheels: WheelRig[] = wheelOffsets.map((pos) => {
+      const sideSign = pos.x < 0 ? -1 : 1;
       const steerPivot = new THREE.Group();
       steerPivot.position.set(pos.x, 0.33, pos.z);
       root.add(steerPivot);
@@ -988,19 +1085,67 @@ export class ThreeWorld {
       tire.castShadow = true;
       spinGroup.add(tire);
 
-      const rim = new THREE.Mesh(rimGeo, chromeMat);
+      const stripe = new THREE.Mesh(stripeGeo, sidewallStripeMat);
+      stripe.position.x = sideSign * 0.131;
+      spinGroup.add(stripe);
+
+      const rim = new THREE.Mesh(rimGeo, wheelRimMat);
       spinGroup.add(rim);
 
       const rotor = new THREE.Mesh(rotorGeo, rotorMat);
       spinGroup.add(rotor);
 
+      const twinSpokeGroup = new THREE.Group();
       for (let sp = 0; sp < 3; sp++) {
-        const spoke = new THREE.Mesh(spokeGeo, chromeMat);
+        const spoke = new THREE.Mesh(spokeGeo, wheelRimMat);
         spoke.rotation.x = (sp * Math.PI) / 3;
-        spinGroup.add(spoke);
+        twinSpokeGroup.add(spoke);
       }
+      spinGroup.add(twinSpokeGroup);
 
-      return { steerPivot, spinGroup, isFront: pos.front };
+      const meshGroup = new THREE.Group();
+      for (let sp = 0; sp < 5; sp++) {
+        const spoke = new THREE.Mesh(thinSpokeGeo, wheelRimMat);
+        spoke.rotation.x = (sp * Math.PI) / 5;
+        meshGroup.add(spoke);
+      }
+      meshGroup.visible = false;
+      spinGroup.add(meshGroup);
+
+      const aeroFanGroup = new THREE.Group();
+      const aeroDisc = new THREE.Mesh(aeroDiscGeo, wheelRimMat);
+      aeroFanGroup.add(aeroDisc);
+      for (let sp = 0; sp < 4; sp++) {
+        const vane = new THREE.Mesh(thinSpokeGeo, carbonMat);
+        vane.position.x = sideSign * 0.015;
+        vane.rotation.x = (sp * Math.PI) / 4;
+        aeroFanGroup.add(vane);
+      }
+      aeroFanGroup.visible = false;
+      spinGroup.add(aeroFanGroup);
+
+      const deepDishGroup = new THREE.Group();
+      const lip = new THREE.Mesh(deepLipGeo, wheelRimMat);
+      lip.position.x = sideSign * 0.125;
+      deepDishGroup.add(lip);
+      for (let sp = 0; sp < 5; sp++) {
+        const spoke = new THREE.Mesh(spokeGeo, wheelRimMat);
+        spoke.position.x = -sideSign * 0.025;
+        spoke.rotation.x = (sp * Math.PI * 2) / 5;
+        deepDishGroup.add(spoke);
+      }
+      deepDishGroup.visible = false;
+      spinGroup.add(deepDishGroup);
+
+      return {
+        steerPivot,
+        spinGroup,
+        isFront: pos.front,
+        twinSpokeGroup,
+        meshGroup,
+        aeroFanGroup,
+        deepDishGroup,
+      };
     });
 
     // 10. Contact Shadow Plane
@@ -1019,6 +1164,8 @@ export class ThreeWorld {
       root,
       bodyGroup,
       paintMaterial: paintMat,
+      wheelRimMaterial: wheelRimMat,
+      sidewallStripeMaterial: sidewallStripeMat,
       tailLightMat,
       headlightMat,
       splitter,
@@ -1035,6 +1182,68 @@ export class ThreeWorld {
     };
   }
 
+  private createGhostCarRig(): CarMeshRig {
+    const rig = this.createCarRig('#38bdf8', false);
+    rig.shadowPlane.visible = false;
+    rig.exhaustFlash.visible = false;
+
+    const seenMaterials = new Set<THREE.Material>();
+    const seenGeometries = new Set<THREE.BufferGeometry>();
+
+    rig.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj === rig.shadowPlane || obj === rig.exhaustFlash) return;
+
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 3;
+
+      if (!seenGeometries.has(obj.geometry)) {
+        seenGeometries.add(obj.geometry);
+        this.ghostGeometries.push(obj.geometry);
+      }
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (seenMaterials.has(mat)) continue;
+        seenMaterials.add(mat);
+
+        let baseOpacity = 0.34;
+        if (mat === rig.paintMaterial) {
+          baseOpacity = 0.36;
+          rig.paintMaterial.color.setHex(0x38bdf8);
+          rig.paintMaterial.emissive.setHex(0x0284c7);
+          rig.paintMaterial.emissiveIntensity = 0.55;
+          rig.paintMaterial.roughness = 0.22;
+          rig.paintMaterial.metalness = 0.35;
+          rig.paintMaterial.clearcoat = 0.9;
+        } else if (mat === rig.tailLightMat) {
+          baseOpacity = 0.62;
+          rig.tailLightMat.color.setHex(0x38bdf8);
+          rig.tailLightMat.emissive.setHex(0xef4444);
+          rig.tailLightMat.emissiveIntensity = 0.8;
+        } else if (mat === rig.headlightMat) {
+          baseOpacity = 0.55;
+          rig.headlightMat.emissive.setHex(0x7dd3fc);
+          rig.headlightMat.emissiveIntensity = 1.4;
+        } else if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial) {
+          baseOpacity = 0.28;
+          mat.color.setHex(0x7dd3fc);
+          mat.emissive.setHex(0x0369a1);
+          mat.emissiveIntensity = 0.35;
+        }
+
+        mat.transparent = true;
+        mat.opacity = baseOpacity;
+        mat.depthWrite = false;
+        mat.needsUpdate = true;
+        this.ghostMaterials.push({ mat, baseOpacity });
+      }
+    });
+
+    return rig;
+  }
+
   public buildTrackScene(sampled: SampledTrack) {
     while (this.trackGroup.children.length > 0) {
       this.trackGroup.remove(this.trackGroup.children[0]);
@@ -1044,7 +1253,23 @@ export class ThreeWorld {
     }
     this.disposableTrackItems = [];
     this.gantryLights = [];
+    this.tracksideStations = [];
     this.roadMaterial = null;
+
+    // Precompute stationary broadcast camera stations around the circuit
+    const stationStep = Math.max(8, Math.floor(sampled.samples.length / 12));
+    for (let i = 0, sIdx = 0; i < sampled.samples.length; i += stationStep, sIdx++) {
+      const s = sampled.samples[i];
+      const side = sIdx % 2 === 0 ? 1 : -1;
+      const offset = side * (sampled.halfWidth + 8.5);
+      this.tracksideStations.push(
+        new THREE.Vector3(
+          s.point.x + s.right.x * offset,
+          s.point.y + 5.2,
+          s.point.z + s.right.z * offset,
+        ),
+      );
+    }
 
     const theme = sampled.definition.theme;
     const palette = getThemePalette(theme);
@@ -1146,12 +1371,64 @@ export class ThreeWorld {
     };
 
     const roadGeo = buildRibbon(-halfWidth, halfWidth, 0.04, 1, 0.065);
+    const rubberUvs = new Float32Array((count + 1) * 2 * 2);
+    for (let i = 0; i <= count; i++) {
+      const vNorm = i / count;
+      const base = i * 4;
+      rubberUvs[base] = 0;
+      rubberUvs[base + 1] = vNorm;
+      rubberUvs[base + 2] = 1;
+      rubberUvs[base + 3] = vNorm;
+    }
+    roadGeo.setAttribute('aRubberUv', new THREE.BufferAttribute(rubberUvs, 2));
+
     const roadMat = new THREE.MeshStandardMaterial({
       map: this.asphaltTex,
       roughness: 0.84,
       metalness: 0.08,
       envMapIntensity: 0.9,
     });
+    const rubberTexRef = this.rubberTex;
+    roadMat.customProgramCacheKey = () => 'road-rubber-v1';
+    roadMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRubberMap = { value: rubberTexRef };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute vec2 aRubberUv;
+varying vec2 vRubberUv;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vRubberUv = aRubberUv;`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform sampler2D uRubberMap;
+varying vec2 vRubberUv;`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+vec2 rubberSample = texture2D(uRubberMap, vRubberUv).rg;
+float rubberAmt = rubberSample.r;
+float marbleAmt = rubberSample.g;
+float edgeDist = abs(vRubberUv.x - 0.5);
+float edgeDust = smoothstep(0.28, 0.48, edgeDist) * (1.0 - smoothstep(0.0, 0.24, rubberAmt));
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.18 + vec3(0.036, 0.033, 0.028), clamp(edgeDust * 0.5 + marbleAmt * 0.35, 0.0, 0.65));
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.028, 0.03, 0.036), rubberAmt * 0.78);`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+float rubberSpec = texture2D(uRubberMap, vRubberUv).r;
+roughnessFactor *= mix(1.0, 0.74, rubberSpec);`,
+        );
+    };
     this.roadMaterial = roadMat;
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
     roadMesh.receiveShadow = true;
@@ -1555,6 +1832,62 @@ export class ThreeWorld {
       this.camPos.lerp(_vec3A.set(cx, cy, cz), 1 - Math.exp(-5 * dt));
       this.camLook.lerp(_vec3B.set(x, y + 0.85, z), 1 - Math.exp(-6 * dt));
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 52, 1 - Math.exp(-5 * dt));
+    } else if (this.cameraMode === 'trackside') {
+      let bestStation = this.tracksideStations[0];
+      let bestDistSq = Infinity;
+      for (let i = 0; i < this.tracksideStations.length; i++) {
+        const st = this.tracksideStations[i];
+        const dx = st.x - x;
+        const dy = st.y - y;
+        const dz = st.z - z;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestStation = st;
+        }
+      }
+      if (bestStation) {
+        this.camPos.copy(bestStation);
+      } else {
+        this.camPos.set(x + 12, y + 5, z + 12);
+      }
+      this.camLook.lerp(_vec3B.set(x, y + 0.75, z), 1 - Math.exp(-16 * dt));
+      const dist = Math.sqrt(Math.max(1, bestDistSq));
+      const targetFov = THREE.MathUtils.clamp(60 - dist * 0.42, 24, 58);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
+    } else if (this.cameraMode === 'drone') {
+      const fx = -Math.sin(yaw);
+      const fz = -Math.cos(yaw);
+      const rx = Math.cos(yaw);
+      const rz = -Math.sin(yaw);
+      _vec3A.set(x - fx * 11.5 + rx * 6.5, y + 14.5, z - fz * 11.5 + rz * 6.5);
+      _vec3B.set(x + fx * 3.5, y + 0.6, z + fz * 3.5);
+      this.camPos.lerp(_vec3A, 1 - Math.exp(-5.5 * dt));
+      this.camLook.lerp(_vec3B, 1 - Math.exp(-8 * dt));
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 54, 1 - Math.exp(-5 * dt));
+    } else if (this.cameraMode === 'fender') {
+      const fx = -Math.sin(yaw);
+      const fz = -Math.cos(yaw);
+      const rx = Math.cos(yaw);
+      const rz = -Math.sin(yaw);
+      this.camera.position.set(
+        x - rx * 1.18 - fx * 0.25,
+        y + 0.56,
+        z - rz * 1.18 - fz * 0.25,
+      );
+      _vec3B.set(
+        x - rx * 0.72 + fx * 14,
+        y + 0.45 - roadPitch * 11,
+        z - rz * 0.72 + fz * 14,
+      );
+      this.camera.lookAt(_vec3B);
+      this.camera.fov = THREE.MathUtils.lerp(
+        this.camera.fov,
+        64 + Math.min(14, speedKmh * 0.08),
+        1 - Math.exp(-6 * dt),
+      );
+      this.camera.updateProjectionMatrix();
+      return;
     } else if (this.cameraMode === 'hood') {
       const fx = -Math.sin(yaw);
       const fz = -Math.cos(yaw);
@@ -1695,15 +2028,74 @@ export class ThreeWorld {
     return tags;
   }
 
+  public updateGhostCar(
+    frame: GhostFrame | null,
+    visible: boolean,
+    playerX: number,
+    playerY: number,
+    playerZ: number,
+  ) {
+    if (!visible || !frame) {
+      this.ghostRig.root.visible = false;
+      return;
+    }
+
+    const rig = this.ghostRig;
+    rig.root.visible = true;
+    rig.root.position.set(frame.x, frame.y, frame.z);
+    rig.root.rotation.order = 'YXZ';
+    rig.root.rotation.set(frame.roadPitch, frame.yaw, frame.bankRoll);
+
+    rig.bodyGroup.rotation.order = 'ZXY';
+    rig.bodyGroup.rotation.set(frame.pitch, 0, frame.roll);
+
+    // Highlight ghost braking points clearly so players can learn corner-entry braking zones
+    rig.tailLightMat.emissiveIntensity = frame.brake > 0.1 ? 2.8 : 0.75;
+
+    for (const w of rig.wheels) {
+      w.steerPivot.rotation.y = w.isFront ? frame.steerAngle : 0;
+      w.spinGroup.rotation.x = -frame.wheelSpinAngle;
+    }
+
+    // Proximity fade when overlapping the ghost so camera view is never obstructed
+    const dx = frame.x - playerX;
+    const dy = frame.y - playerY;
+    const dz = frame.z - playerZ;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    const proximityScale =
+      distSq < 9.0
+        ? THREE.MathUtils.lerp(0.32, 1.0, THREE.MathUtils.clamp((Math.sqrt(distSq) - 0.6) / 2.4, 0, 1))
+        : 1.0;
+
+    for (let i = 0; i < this.ghostMaterials.length; i++) {
+      const entry = this.ghostMaterials[i];
+      entry.mat.opacity = entry.baseOpacity * proximityScale;
+    }
+  }
+
+  public clearRemotePlayers() {
+    for (const entry of this.remoteCars.values()) {
+      this.scene.remove(entry.rig.root);
+    }
+    this.remoteCars.clear();
+  }
+
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleOrientationResize);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
 
     for (const item of this.disposableTrackItems) {
       item.dispose();
+    }
+    for (const geo of this.ghostGeometries) {
+      geo.dispose();
+    }
+    for (const entry of this.ghostMaterials) {
+      entry.mat.dispose();
     }
     this.rainLines.geometry.dispose();
     (this.rainLines.material as THREE.Material).dispose();
@@ -1711,6 +2103,7 @@ export class ThreeWorld {
     this.curbTex.dispose();
     this.checkerTex.dispose();
     this.contactShadowTex.dispose();
+    this.rubberTex.dispose();
     this.envMap.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

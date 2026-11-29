@@ -12,9 +12,14 @@ import type {
   ServerWsMessage,
   TrackDefinition,
 } from './src/types/sim';
+import { buildSampledTrack, queryTrackAt, type SampledTrack } from './src/sim/trackSystem';
+import { TrackRubberField } from './src/sim/trackRubber';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const SERVER_RUBBER_SEGMENTS = 170;
+const SERVER_RUBBER_LANES = 16;
 
 interface ClientSession {
   id: string;
@@ -24,7 +29,12 @@ interface ClientSession {
 
 interface ServerRoom extends RoomState {
   countdownTimer?: NodeJS.Timeout;
+  rubberTimer?: NodeJS.Timeout;
   raceStartTs?: number;
+  sampledTrack: SampledTrack;
+  rubberField: TrackRubberField;
+  playerHintIdx: Map<string, number>;
+  playerLastTelemetryTs: Map<string, number>;
 }
 
 const rooms = new Map<string, ServerRoom>();
@@ -95,6 +105,20 @@ function validateTrack(track: TrackDefinition): boolean {
   );
 }
 
+function ensureRoomRubberLoop(room: ServerRoom) {
+  if (room.rubberTimer) return;
+  room.rubberTimer = setInterval(() => {
+    const updates = room.rubberField.consumeDeltas();
+    if (updates.length === 0) return;
+    broadcastToRoom(room, {
+      type: 'track:rubberDelta',
+      segments: room.rubberField.segments,
+      lanes: room.rubberField.lanes,
+      updates,
+    });
+  }, 250);
+}
+
 function leaveCurrentRoom(session: ClientSession) {
   if (!session.roomCode) return;
   const room = rooms.get(session.roomCode);
@@ -102,10 +126,13 @@ function leaveCurrentRoom(session: ClientSession) {
   if (!room) return;
 
   room.players = room.players.filter((p) => p.id !== session.id);
+  room.playerHintIdx.delete(session.id);
+  room.playerLastTelemetryTs.delete(session.id);
   broadcastToRoom(room, { type: 'player:disconnected', playerId: session.id });
 
   if (room.players.length === 0) {
     if (room.countdownTimer) clearInterval(room.countdownTimer);
+    if (room.rubberTimer) clearInterval(room.rubberTimer);
     rooms.delete(room.code);
     return;
   }
@@ -190,10 +217,21 @@ async function startServer() {
           },
           players: [player],
           createdAt: Date.now(),
+          sampledTrack: buildSampledTrack(msg.track, SERVER_RUBBER_SEGMENTS),
+          rubberField: new TrackRubberField(SERVER_RUBBER_SEGMENTS, SERVER_RUBBER_LANES),
+          playerHintIdx: new Map(),
+          playerLastTelemetryTs: new Map(),
         };
         rooms.set(code, room);
+        ensureRoomRubberLoop(room);
         session.roomCode = code;
         sendTo(ws, { type: 'room:joined', playerId, room: sanitizeRoomState(room) });
+        sendTo(ws, {
+          type: 'track:rubberFull',
+          segments: room.rubberField.segments,
+          lanes: room.rubberField.lanes,
+          data: room.rubberField.exportQuantized(),
+        });
         return;
       }
 
@@ -229,6 +267,12 @@ async function startServer() {
           });
         }
         sendTo(ws, { type: 'room:joined', playerId, room: sanitizeRoomState(room) });
+        sendTo(ws, {
+          type: 'track:rubberFull',
+          segments: room.rubberField.segments,
+          lanes: room.rubberField.lanes,
+          data: room.rubberField.exportQuantized(),
+        });
         broadcastToRoom(room, { type: 'room:state', room: sanitizeRoomState(room) }, playerId);
         return;
       }
@@ -246,7 +290,18 @@ async function startServer() {
         if (room.hostId !== playerId || room.status !== 'lobby') return;
         if (!validateTrack(msg.track)) return;
         room.track = msg.track;
+        room.sampledTrack = buildSampledTrack(msg.track, SERVER_RUBBER_SEGMENTS);
+        room.rubberField.reset();
+        room.playerHintIdx.clear();
         broadcastToRoom(room, { type: 'room:state', room: sanitizeRoomState(room) });
+        broadcastToRoom(room, { type: 'track:rubberReset' });
+        return;
+      }
+
+      if (msg.type === 'room:resetRubber') {
+        if (room.hostId !== playerId) return;
+        room.rubberField.reset();
+        broadcastToRoom(room, { type: 'track:rubberReset' });
         return;
       }
 
@@ -325,6 +380,38 @@ async function startServer() {
         const player = room.players.find((p) => p.id === playerId);
         if (player) {
           player.progress = msg.progress;
+        }
+        // Authoritatively accumulate track rubber from all active drivers
+        if (room.status !== 'countdown') {
+          const now = Date.now();
+          const prevTs = room.playerLastTelemetryTs.get(playerId) ?? now - 50;
+          room.playerLastTelemetryTs.set(playerId, now);
+          const dt = Math.min(0.15, Math.max(0.01, (now - prevTs) / 1000));
+          const speedMs = Math.abs(msg.telemetry.speedKmh) / 3.6;
+          if (speedMs > 3.5) {
+            const hint = room.playerHintIdx.get(playerId) ?? -1;
+            const trackHit = queryTrackAt(
+              room.sampledTrack,
+              msg.telemetry.x,
+              msg.telemetry.z,
+              hint,
+            );
+            room.playerHintIdx.set(playerId, trackHit.sampleIndex);
+            if (trackHit.surface === 'asphalt') {
+              const steerSlip = Math.min(1, Math.abs(msg.telemetry.steerAngle) * 1.4);
+              room.rubberField.depositAtTrackPos(
+                trackHit.sampleIndex,
+                room.sampledTrack.samples.length,
+                trackHit.lateralOffset,
+                room.sampledTrack.halfWidth,
+                speedMs,
+                steerSlip,
+                dt,
+                room.environment.weather,
+                true,
+              );
+            }
+          }
         }
         broadcastToRoom(
           room,

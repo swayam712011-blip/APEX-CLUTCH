@@ -145,28 +145,28 @@ export const TrackEditorModal: React.FC<TrackEditorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#07090C]/92 p-4">
-      <div className="w-full max-w-5xl bg-[#11151C] border border-white/15 rounded-xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#07090C]/92 p-2 sm:p-4">
+      <div className="w-full max-w-5xl bg-[#11151C] border border-white/15 rounded-xl overflow-hidden flex flex-col max-h-[94dvh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
+        <div className="flex items-center justify-between px-4 py-2.5 sm:px-6 sm:py-4 border-b border-white/10">
           <div>
-            <h2 className="font-display text-xl font-bold text-white">Custom Track Builder</h2>
-            <p className="text-xs text-zinc-400 mt-0.5">
+            <h2 className="font-display text-base sm:text-xl font-bold text-white">Custom Track Builder</h2>
+            <p className="text-[11px] sm:text-xs text-zinc-400 mt-0.5 hidden sm:block">
               Drag corner nodes to sculpt the spline, adjust elevation &amp; banking, then drive or host in multiplayer.
             </p>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            className="p-1.5 sm:p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] flex-1 overflow-y-auto">
+        <div className="grid grid-cols-1 sm:grid-cols-[minmax(220px,46%)_1fr] lg:grid-cols-[1fr_340px] flex-1 overflow-y-auto sm:overflow-hidden">
           {/* Left: Interactive 2D CAD Spline Canvas */}
-          <div className="p-5 flex flex-col items-center justify-center bg-[#0B0E14] border-b lg:border-b-0 lg:border-r border-white/10">
+          <div className="p-2.5 sm:p-5 flex flex-col items-center justify-center bg-[#0B0E14] border-b sm:border-b-0 sm:border-r border-white/10 shrink-0 sm:overflow-hidden">
             <div className="w-full flex items-center justify-between text-xs text-zinc-400 mb-2">
               <span>Length: <strong className="font-mono-num text-zinc-200">{trackLengthM} m</strong> · Nodes: <strong className="font-mono-num text-zinc-200">{nodes.length}</strong></span>
               <button
@@ -188,7 +188,7 @@ export const TrackEditorModal: React.FC<TrackEditorModalProps> = ({
               onPointerLeave={() => {
                 draggingIdxRef.current = null;
               }}
-              className="w-full max-w-[460px] aspect-square bg-[#080A0F] border border-white/10 rounded-lg touch-none select-none"
+              className="w-auto max-w-full max-h-[42dvh] sm:max-h-[60dvh] lg:max-h-[460px] aspect-square bg-[#080A0F] border border-white/10 rounded-lg touch-none select-none"
             >
               {/* Grid lines */}
               {[1, 2, 3, 4, 5, 6, 7].map((i) => {
@@ -227,6 +227,7 @@ export const TrackEditorModal: React.FC<TrackEditorModalProps> = ({
                     onClick={() => handleInsertAfter(idx)}
                     className="cursor-pointer opacity-60 hover:opacity-100"
                   >
+                    <circle cx={mid.cx} cy={mid.cy} r="13" fill="transparent" />
                     <circle cx={mid.cx} cy={mid.cy} r="6.5" fill="#1e293b" stroke="#64748b" strokeWidth="1.5" />
                     <text
                       x={mid.cx}
@@ -252,11 +253,13 @@ export const TrackEditorModal: React.FC<TrackEditorModalProps> = ({
                     key={idx}
                     onPointerDown={(e) => {
                       e.stopPropagation();
+                      svgRef.current?.setPointerCapture?.(e.pointerId);
                       draggingIdxRef.current = idx;
                       setSelectedIdx(idx);
                     }}
                     className="cursor-grab active:cursor-grabbing"
                   >
+                    <circle cx={cx} cy={cy} r="18" fill="transparent" />
                     <circle
                       cx={cx}
                       cy={cy}
@@ -281,7 +284,7 @@ export const TrackEditorModal: React.FC<TrackEditorModalProps> = ({
           </div>
 
           {/* Right: Track Parameters & Saved Library */}
-          <div className="p-5 flex flex-col gap-4">
+          <div className="p-3 sm:p-5 flex flex-col gap-3 sm:gap-4 overflow-y-auto">
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1">Track Name</label>
               <input
