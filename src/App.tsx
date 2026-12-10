@@ -55,6 +55,8 @@ import { ReplayModal } from './components/ReplayModal';
 import { ReplayHud, REPLAY_CAMERAS } from './components/ReplayHud';
 import { WheelManagerModal } from './components/WheelManagerModal';
 import { LandscapeGuard } from './components/LandscapeGuard';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { useViewportProfile } from './hooks/useViewportProfile';
 import { useVoiceCommands, type VoiceCommand } from './hooks/useVoiceCommands';
 
@@ -1727,6 +1729,8 @@ export default function App() {
                 </button>
               </div>
 
+              <PWAInstallButton compact={viewport.isCompactLandscape} className="w-full" />
+
               {viewport.isCompactLandscape && (
                 <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] text-zinc-400">
                   <span>Touch Cockpit + Full Manual H-Gate</span>
@@ -1946,6 +1950,8 @@ export default function App() {
                 </button>
               </div>
 
+              <PWAInstallButton variant="subtle" className="w-full" />
+
               <button
                 onClick={() => {
                   phaseRef.current = 'title';
@@ -2049,6 +2055,9 @@ export default function App() {
       {showPortraitGuard && (
         <LandscapeGuard onContinuePortrait={() => setAllowPortrait(true)} />
       )}
+
+      {/* OFFLINE CONNECTIVITY INDICATOR */}
+      <OfflineIndicator />
     </div>
   );
 }

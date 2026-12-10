@@ -147,6 +147,10 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
+  app.get('/google1ee9a99442319e7a.html', (_req, res) => {
+    res.type('text/html').send('google-site-verification: google1ee9a99442319e7a.html');
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, rooms: rooms.size });
   });

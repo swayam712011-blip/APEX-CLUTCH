@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141923" />
+      <stop offset="100%" stop-color="#090B0E" />
+    </linearGradient>
+    <linearGradient id="amber" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)" />
+  <rect x="20" y="20" width="472" height="472" rx="92" fill="none" stroke="#F59E0B" stroke-opacity="0.22" stroke-width="6" />
+  <!-- Tachometer arc -->
+  <path
+    d="M 118 358 A 164 164 0 1 1 394 358"
+    fill="none"
+    stroke="#1E293B"
+    stroke-width="26"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 118 358 A 164 164 0 0 1 372 152"
+    fill="none"
+    stroke="url(#amber)"
+    stroke-width="26"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 388 174 A 164 164 0 0 1 394 358"
+    fill="none"
+    stroke="#EF4444"
+    stroke-width="26"
+    stroke-linecap="round"
+  />
+  <!-- H-Gate manual shifter rails -->
+  <g stroke="#F8FAFC" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <line x1="184" y1="196" x2="184" y2="332" />
+    <line x1="256" y1="196" x2="256" y2="332" />
+    <line x1="328" y1="196" x2="328" y2="332" />
+    <line x1="184" y1="264" x2="328" y2="264" />
+  </g>
+  <!-- Amber shift knob on gear 1/center -->
+  <circle cx="256" cy="264" r="24" fill="#F59E0B" stroke="#0B0D10" stroke-width="6" />
+  <circle cx="256" cy="264" r="8" fill="#0B0D10" />
+</svg>
